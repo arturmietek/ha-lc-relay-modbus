@@ -18,6 +18,7 @@ from homeassistant.const import CONF_DEVICE, CONF_HOST, CONF_PORT, CONF_TYPE
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import FlowResultType
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import device_registry as dr, entity_registry as er
 
 from .conftest import ENTRY_DATA, HOST, PORT, UNIT_ID
 from custom_components.lc_relay.const import (
@@ -218,20 +219,143 @@ async def test_channels_out_of_range_rejected(
         )
 
 
+def _suggested(result: dict) -> dict:
+    return {
+        key.schema: key.description["suggested_value"]
+        for key in result["data_schema"].schema
+        if key.description and "suggested_value" in key.description
+    }
+
+
+async def _set_options(
+    hass: HomeAssistant, entry: MockConfigEntry, unit_id: int, interval: int = 2
+) -> dict:
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], {CONF_UNIT_ID: unit_id, CONF_SCAN_INTERVAL: interval}
+    )
+    await hass.async_block_till_done()
+    return result
+
+
 async def test_options_flow(hass: HomeAssistant, loaded_entry: MockConfigEntry) -> None:
+    """Unit ID and interval; the channel count is not offered."""
     result = await hass.config_entries.options.async_init(loaded_entry.entry_id)
     assert result["type"] is FlowResultType.FORM
+    assert _suggested(result) == {CONF_UNIT_ID: UNIT_ID, CONF_SCAN_INTERVAL: 2}
 
     result = await hass.config_entries.options.async_configure(
-        result["flow_id"], {CONF_CHANNELS: 8, CONF_SCAN_INTERVAL: 5}
+        result["flow_id"], {CONF_UNIT_ID: UNIT_ID, CONF_SCAN_INTERVAL: 5}
     )
     await hass.async_block_till_done()
 
     assert result["type"] is FlowResultType.CREATE_ENTRY
-    assert loaded_entry.options == {CONF_CHANNELS: 8, CONF_SCAN_INTERVAL: 5}
+    assert loaded_entry.options == {CONF_SCAN_INTERVAL: 5}
     assert loaded_entry.data == ENTRY_DATA
-    assert loaded_entry.runtime_data.channels == 8
-    assert hass.states.get("switch.lc_relay_50_relay_8") is not None
+    assert loaded_entry.runtime_data.update_interval.total_seconds() == 5
+
+
+async def test_options_move_to_a_new_unit_id(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    connection: MockModbusConnection,
+    entity_registry: er.EntityRegistry,
+    device_registry: dr.DeviceRegistry,
+) -> None:
+    """Readdressed board: same device, same entities, new unique IDs."""
+    old_id = loaded_entry.unique_id
+    device = device_registry.async_get_device_by_identifier(
+        (DOMAIN, old_id), loaded_entry.entry_id
+    )
+    device_registry.async_update_device(device.id, name_by_user="Przekaźniki garaż")
+    entity_ids = {
+        e.entity_id
+        for e in er.async_entries_for_config_entry(
+            entity_registry, loaded_entry.entry_id
+        )
+    }
+    # Unit 50 has relay 1 on; the board at 51 has it off.
+    connection.for_unit(51).coil[0] = [False] * 8
+
+    result = await _set_options(hass, loaded_entry, 51)
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    new_id = f"tcp:{HOST}:{PORT}:51"
+    assert loaded_entry.unique_id == new_id
+    assert loaded_entry.data == {**ENTRY_DATA, CONF_UNIT_ID: 51}
+    assert loaded_entry.title == "LC Relay 51"
+
+    entities = er.async_entries_for_config_entry(entity_registry, loaded_entry.entry_id)
+    assert {e.entity_id for e in entities} == entity_ids
+    assert all(e.unique_id.startswith(f"{new_id}_") for e in entities)
+    moved = device_registry.async_get_device_by_identifier(
+        (DOMAIN, new_id), loaded_entry.entry_id
+    )
+    assert moved.id == device.id
+    assert moved.name_by_user == "Przekaźniki garaż"
+    # Reloaded onto the new unit.
+    assert hass.states.get("switch.lc_relay_50_relay_1").state == "off"
+    assert hass.states.get("sensor.lc_relay_50_modbus_address").state == "51"
+    (shared,) = hass.data[DATA_MODBUS_CONNECTIONS].values()
+    assert shared.units == {loaded_entry.entry_id: {51}}
+
+
+async def test_options_move_keeps_a_custom_title(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, connection: MockModbusConnection
+) -> None:
+    hass.config_entries.async_update_entry(loaded_entry, title="Przekaźniki")
+    connection.for_unit(51)
+    await _set_options(hass, loaded_entry, 51)
+    assert loaded_entry.title == "Przekaźniki"
+    assert loaded_entry.data[CONF_UNIT_ID] == 51
+
+
+async def test_options_move_and_interval_together(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry, connection: MockModbusConnection
+) -> None:
+    connection.for_unit(51)
+    await _set_options(hass, loaded_entry, 51, interval=5)
+    assert loaded_entry.data[CONF_UNIT_ID] == 51
+    assert loaded_entry.options == {CONF_SCAN_INTERVAL: 5}
+    assert loaded_entry.runtime_data.update_interval.total_seconds() == 5
+    (shared,) = hass.data[DATA_MODBUS_CONNECTIONS].values()
+    assert shared.units == {loaded_entry.entry_id: {51}}
+
+
+async def test_options_unit_id_of_another_entry(
+    hass: HomeAssistant, loaded_entry: MockConfigEntry
+) -> None:
+    MockConfigEntry(
+        domain=DOMAIN,
+        data={**ENTRY_DATA, CONF_UNIT_ID: 51},
+        unique_id=f"tcp:{HOST}:{PORT}:51",
+    ).add_to_hass(hass)
+    result = await _set_options(hass, loaded_entry, 51)
+    assert result["errors"] == {"base": "already_configured"}
+    assert loaded_entry.data[CONF_UNIT_ID] == UNIT_ID
+
+
+async def test_options_silent_unit_id_changes_nothing(
+    hass: HomeAssistant,
+    loaded_entry: MockConfigEntry,
+    connection: MockModbusConnection,
+    entity_registry: er.EntityRegistry,
+) -> None:
+    """Nothing answers at the new address: show the error, keep the entry."""
+    connection.for_unit(51).fail_requests(ModbusTimeoutError("no answer"))
+    result = await _set_options(hass, loaded_entry, 51, interval=5)
+
+    assert result["type"] is FlowResultType.FORM
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert _suggested(result) == {CONF_UNIT_ID: 51, CONF_SCAN_INTERVAL: 5}
+    assert loaded_entry.unique_id == f"tcp:{HOST}:{PORT}:{UNIT_ID}"
+    assert loaded_entry.options == {}
+    assert all(
+        e.unique_id.startswith(f"tcp:{HOST}:{PORT}:{UNIT_ID}_")
+        for e in er.async_entries_for_config_entry(
+            entity_registry, loaded_entry.entry_id
+        )
+    )
 
 
 async def test_existing_link_prefills_tcp(

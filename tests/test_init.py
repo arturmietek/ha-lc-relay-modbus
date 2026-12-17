@@ -19,7 +19,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import entity_registry as er
 
 from .conftest import ENTRY_DATA, HOST, PORT, UNIT_ID, ReopenableConnection
-from custom_components.lc_relay.const import CONF_CHANNELS, CONF_UNIT_ID, DOMAIN
+from custom_components.lc_relay.const import CONF_UNIT_ID, DOMAIN
 
 
 async def test_entities_only_for_declared_channels(
@@ -119,24 +119,6 @@ async def test_entities_unavailable_while_board_silent(
     async_fire_time_changed(hass)
     await hass.async_block_till_done()
     assert hass.states.get("switch.lc_relay_50_relay_1").state == STATE_ON
-
-
-async def test_lowering_channels_removes_entities(
-    hass: HomeAssistant,
-    loaded_entry: MockConfigEntry,
-    entity_registry: er.EntityRegistry,
-) -> None:
-    hass.config_entries.async_update_entry(loaded_entry, options={CONF_CHANNELS: 1})
-    await hass.config_entries.async_reload(loaded_entry.entry_id)
-    await hass.async_block_till_done()
-
-    entities = er.async_entries_for_config_entry(entity_registry, loaded_entry.entry_id)
-    assert sorted(e.entity_id for e in entities) == [
-        "binary_sensor.lc_relay_50_input_1",
-        "sensor.lc_relay_50_baud_rate",
-        "sensor.lc_relay_50_modbus_address",
-        "switch.lc_relay_50_relay_1",
-    ]
 
 
 async def test_unload_releases_the_connection(

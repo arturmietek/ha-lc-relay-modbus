@@ -62,13 +62,18 @@
     "step": {
       "init": {
         "data": {
-          "channels": "Liczba kanałów przekaźników",
+          "unit_id": "Unit ID",
           "scan_interval": "Interwał odpytywania"
         },
         "data_description": {
-          "channels": "Zmniejszenie usuwa encje odciętych kanałów."
+          "unit_id": "Zmień po przeadresowaniu płytki. Nowy adres jest najpierw sprawdzany; urządzenie, jego encje i ich nazwy pozostają. Integracja nic nie zapisuje do płytki."
         }
       }
+    },
+    "error": {
+      "cannot_connect": "Pod nowym Unit ID nic nie odpowiedziało. Sprawdź, czy płytka została przeadresowana.",
+      "link_conflict": "Bramka lub port jest używany z innymi ustawieniami połączenia.",
+      "already_configured": "Inny wpis używa już tego Unit ID na tym połączeniu."
     }
   },
   "entity": {

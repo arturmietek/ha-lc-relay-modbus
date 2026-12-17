@@ -55,8 +55,7 @@ class LcRelayCoordinator(DataUpdateCoordinator[LcRelayData]):
     @property
     def channels(self) -> int:
         """How many channels the user said the board has."""
-        entry = self.config_entry
-        return entry.options.get(CONF_CHANNELS, entry.data[CONF_CHANNELS])
+        return self.config_entry.data[CONF_CHANNELS]
 
     async def _async_update_data(self) -> LcRelayData:
         try:

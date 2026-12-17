@@ -62,13 +62,18 @@
     "step": {
       "init": {
         "data": {
-          "channels": "Relay channels on the board",
+          "unit_id": "Unit ID",
           "scan_interval": "Poll interval"
         },
         "data_description": {
-          "channels": "Lowering it removes the entities of the dropped channels."
+          "unit_id": "Change it after readdressing the board. The new address is probed first; the device, its entities and their names stay. Nothing is written to the board."
         }
       }
+    },
+    "error": {
+      "cannot_connect": "Nothing answered at the new unit ID. Check that the board was readdressed.",
+      "link_conflict": "The gateway or port is in use with different link settings.",
+      "already_configured": "Another entry already uses this unit ID on this connection."
     }
   },
   "entity": {

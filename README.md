@@ -47,8 +47,16 @@ second connection to the port. For the same reason, a serial port that some
 other software keeps open (e.g. another Modbus integration that does not use
 the broker) cannot be used at the same time.
 
-The channel count and the poll interval (default 2 s) can be changed later
-under *Configure*; lowering the count removes the dropped channels' entities.
+*Configure* holds the settings that can change later:
+
+- **Unit ID** — after readdressing the board (with the vendor's tools), enter
+  its new address here. The new address is probed first; the device, its
+  entities, their names and areas stay, so automations keep working. The
+  integration never writes the address to the board.
+- **Poll interval** (default 2 s).
+
+The channel count is fixed by the board; if it was entered wrong, remove the
+board and add it again.
 
 ## Entities
 

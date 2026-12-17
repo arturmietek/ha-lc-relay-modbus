@@ -54,7 +54,7 @@ from .const import (
     TYPE_SERIAL,
     TYPE_TCP,
 )
-from .helpers import board_unique_id, modbus_params
+from .helpers import async_migrate_unique_id, board_unique_id, modbus_params
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -86,8 +86,11 @@ CHANNELS_SELECTOR = vol.All(
     vol.Coerce(int),
 )
 
+UNIT_ID_SELECTOR = _box(1, 255)
+"""The board takes any address its manual allows, 1..255."""
+
 BOARD_FIELDS = {
-    vol.Required(CONF_UNIT_ID, default=DEFAULT_UNIT_ID): _box(1, 255),
+    vol.Required(CONF_UNIT_ID, default=DEFAULT_UNIT_ID): UNIT_ID_SELECTOR,
     vol.Required(CONF_CHANNELS, default=DEFAULT_CHANNELS): CHANNELS_SELECTOR,
 }
 
@@ -173,6 +176,11 @@ def _link_label(hass: HomeAssistant, key: str) -> str:
     return f"{key} ({', '.join(users)})" if users else key
 
 
+def default_title(data: Mapping[str, Any]) -> str:
+    """The title an entry gets unless the user renames it."""
+    return f"LC Relay {data[CONF_UNIT_ID]}"
+
+
 class LcRelayConfigFlow(ConfigFlow, domain=DOMAIN):
     """Set up one relay board."""
 
@@ -245,9 +253,7 @@ class LcRelayConfigFlow(ConfigFlow, domain=DOMAIN):
             await self.async_set_unique_id(board_unique_id(data))
             self._abort_if_unique_id_configured()
             if (error := await async_probe(self.hass, data)) is None:
-                return self.async_create_entry(
-                    title=f"LC Relay {data[CONF_UNIT_ID]}", data=data
-                )
+                return self.async_create_entry(title=default_title(data), data=data)
             errors["base"] = error
         return self.async_show_form(
             step_id=link_type,
@@ -265,31 +271,73 @@ class LcRelayConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class LcRelayOptionsFlow(OptionsFlowWithReload):
-    """Change the channel count and the poll interval."""
+    """Change the unit ID and the poll interval.
+
+    The channel count is fixed by the hardware; a wrong one is fixed by
+    removing and adding the board again.
+    """
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Show the options."""
-        if user_input is not None:
-            return self.async_create_entry(data=user_input)
+        """Show the options; a new unit ID is probed before it is taken."""
         entry = self.config_entry
+        errors: dict[str, str] = {}
+        if user_input is not None:
+            unit_id = user_input[CONF_UNIT_ID]
+            moved = unit_id != entry.data[CONF_UNIT_ID]
+            if moved and (error := await self._async_move(unit_id)):
+                errors["base"] = error
+            if not errors:
+                options = {CONF_SCAN_INTERVAL: user_input[CONF_SCAN_INTERVAL]}
+                if moved and options == dict(entry.options):
+                    # Only changed options trigger the automatic reload.
+                    self.hass.config_entries.async_schedule_reload(entry.entry_id)
+                return self.async_create_entry(data=options)
         return self.async_show_form(
             step_id="init",
-            data_schema=vol.Schema(
-                {
-                    vol.Required(
-                        CONF_CHANNELS,
-                        default=entry.options.get(
-                            CONF_CHANNELS, entry.data[CONF_CHANNELS]
+            data_schema=self.add_suggested_values_to_schema(
+                vol.Schema(
+                    {
+                        vol.Required(CONF_UNIT_ID): UNIT_ID_SELECTOR,
+                        vol.Required(CONF_SCAN_INTERVAL): _box(
+                            MIN_SCAN_INTERVAL, MAX_SCAN_INTERVAL, "s"
                         ),
-                    ): CHANNELS_SELECTOR,
-                    vol.Required(
-                        CONF_SCAN_INTERVAL,
-                        default=entry.options.get(
-                            CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
-                        ),
-                    ): _box(MIN_SCAN_INTERVAL, MAX_SCAN_INTERVAL, "s"),
-                }
+                    }
+                ),
+                user_input
+                or {
+                    CONF_UNIT_ID: entry.data[CONF_UNIT_ID],
+                    CONF_SCAN_INTERVAL: entry.options.get(
+                        CONF_SCAN_INTERVAL, DEFAULT_SCAN_INTERVAL
+                    ),
+                },
             ),
+            errors=errors,
         )
+
+    async def _async_move(self, unit_id: int) -> str | None:
+        """Point the entry at a readdressed board; return an error key.
+
+        Nothing is written to the board. The device and its entities stay:
+        their unique IDs move with the entry, so names, areas and automations
+        carry over.
+        """
+        entry = self.config_entry
+        data = {**entry.data, CONF_UNIT_ID: unit_id}
+        unique_id = board_unique_id(data)
+        if self.hass.config_entries.async_entry_for_domain_unique_id(DOMAIN, unique_id):
+            return "already_configured"
+        if error := await async_probe(self.hass, data):
+            return error
+        async_migrate_unique_id(self.hass, entry, unique_id)
+        # Keep a title the user chose; follow the address otherwise.
+        title = (
+            default_title(data)
+            if entry.title == default_title(entry.data)
+            else entry.title
+        )
+        self.hass.config_entries.async_update_entry(
+            entry, unique_id=unique_id, title=title, data=data
+        )
+        return None
