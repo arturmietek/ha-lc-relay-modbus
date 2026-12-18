@@ -42,6 +42,7 @@ SERIAL_INPUT = {
     CONF_UNIT_ID: UNIT_ID,
     CONF_CHANNELS: 2,
 }
+LINE_AND_BOARD = {k: v for k, v in SERIAL_INPUT.items() if k != CONF_DEVICE}
 
 
 async def _start(hass: HomeAssistant, link: str) -> dict:
@@ -398,9 +399,14 @@ async def test_existing_link_prefills_tcp(
     ]
 
 
-async def test_existing_link_prefills_serial_port(
+async def test_existing_serial_link_fixes_the_port(
     hass: HomeAssistant, unit: MockModbusUnit
 ) -> None:
+    """A port another integration (e.g. an energy meter) already holds.
+
+    The path is taken over verbatim and not asked again, so the broker can
+    only share that one connection.
+    """
     _async_acquire(hass, ModbusSerialParams(device=SERIAL_PORT), "other", 1)
     result = await hass.config_entries.flow.async_init(
         DOMAIN, context={"source": SOURCE_USER}
@@ -411,10 +417,90 @@ async def test_existing_link_prefills_serial_port(
     result = await hass.config_entries.flow.async_configure(
         result["flow_id"], {"link": f"serial:{SERIAL_PORT}"}
     )
-    assert result["step_id"] == "serial"
-    suggested = {
-        key.schema: key.description["suggested_value"]
-        for key in result["data_schema"].schema
-        if key.description and "suggested_value" in key.description
+    assert result["step_id"] == "open_port"
+    assert result["description_placeholders"] == {"device": SERIAL_PORT}
+    assert CONF_DEVICE not in result["data_schema"].schema
+
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], LINE_AND_BOARD
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"] == {
+        CONF_TYPE: "serial",
+        **SERIAL_INPUT,
+        CONF_BAUDRATE: 9600,
+        CONF_STOPBITS: 1,
     }
-    assert suggested == {CONF_DEVICE: SERIAL_PORT}
+    (shared,) = hass.data[DATA_MODBUS_CONNECTIONS].values()
+    assert shared.units == {"other": {1}, result["result"].entry_id: {UNIT_ID}}
+
+
+async def test_existing_serial_link_retries_keep_the_port(
+    hass: HomeAssistant, unit: MockModbusUnit
+) -> None:
+    _async_acquire(hass, ModbusSerialParams(device=SERIAL_PORT), "other", 1)
+    unit.fail_requests(ModbusTimeoutError("no answer"))
+    result = await hass.config_entries.flow.async_init(
+        DOMAIN, context={"source": SOURCE_USER}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"next_step_id": "existing"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {"link": f"serial:{SERIAL_PORT}"}
+    )
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], LINE_AND_BOARD
+    )
+    assert result["step_id"] == "open_port"
+    assert result["errors"] == {"base": "cannot_connect"}
+    assert _suggested(result)[CONF_BAUDRATE] == "9600"
+
+    unit.fail_requests(None)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], LINE_AND_BOARD
+    )
+    assert result["data"][CONF_DEVICE] == SERIAL_PORT
+
+
+async def test_by_id_path_joins_the_open_link(
+    hass: HomeAssistant, unit: MockModbusUnit, tmp_path
+) -> None:
+    """Meters hold /dev/ttyUSB0; picking its by-id alias must not open it twice."""
+    port = tmp_path / "ttyUSB0"
+    port.touch()
+    alias = tmp_path / "usb-FTDI_FT232R_USB_UART-if00-port0"
+    alias.symlink_to(port)
+    _async_acquire(hass, ModbusSerialParams(device=str(port)), "meters", 2)
+
+    result = await _start(hass, "serial")
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {**SERIAL_INPUT, CONF_DEVICE: str(alias)}
+    )
+
+    assert result["type"] is FlowResultType.CREATE_ENTRY
+    assert result["data"][CONF_DEVICE] == str(port)
+    assert result["result"].unique_id == f"serial:{port}:{UNIT_ID}"
+    (shared,) = hass.data[DATA_MODBUS_CONNECTIONS].values()
+    assert shared.units == {"meters": {2}, result["result"].entry_id: {UNIT_ID}}
+
+
+async def test_form_refills_dropdowns_as_text_after_an_error(
+    hass: HomeAssistant, unit: MockModbusUnit
+) -> None:
+    """The dropdowns reject a number, so a retry must not get one back."""
+    unit.fail_requests(ModbusTimeoutError("no answer"))
+    result = await _start(hass, "serial")
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], SERIAL_INPUT
+    )
+    assert result["errors"] == {"base": "cannot_connect"}
+    suggested = _suggested(result)
+    assert suggested[CONF_BAUDRATE] == "9600"
+    assert suggested[CONF_STOPBITS] == "1"
+
+    unit.fail_requests(None)
+    result = await hass.config_entries.flow.async_configure(
+        result["flow_id"], {**suggested}
+    )
+    assert result["type"] is FlowResultType.CREATE_ENTRY

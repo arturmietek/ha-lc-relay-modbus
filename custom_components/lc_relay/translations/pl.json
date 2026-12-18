@@ -48,10 +48,26 @@
         "data": {
           "link": "Połączenie"
         }
+      },
+      "open_port": {
+        "title": "Płytka na {device}",
+        "description": "Płytka współdzieli połączenie tego portu z integracjami, które już go używają. Prędkość transmisji, parzystość i bity stopu muszą być takie same jak u nich.",
+        "data": {
+          "baudrate": "Prędkość transmisji",
+          "parity": "Parzystość",
+          "stopbits": "Bity stopu",
+          "unit_id": "Unit ID",
+          "channels": "Liczba kanałów przekaźników"
+        },
+        "data_description": {
+          "baudrate": "Taka sama jak u pozostałych urządzeń na tym porcie; fabrycznie 9600.",
+          "unit_id": "Adres Modbus płytki. Fabrycznie 255.",
+          "channels": "1, 2, 4 lub 8 zależnie od wariantu. Tyle samo wejść zostanie udostępnionych."
+        }
       }
     },
     "error": {
-      "cannot_connect": "Płytka nie odpowiedziała. Sprawdź adres bramki, Unit ID i okablowanie.",
+      "cannot_connect": "Płytka nie odpowiedziała. Sprawdź Unit ID, ustawienia połączenia i okablowanie.",
       "link_conflict": "Ta bramka lub port jest już używany przez inną integrację z innymi ustawieniami połączenia."
     },
     "abort": {

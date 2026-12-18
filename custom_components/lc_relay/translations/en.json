@@ -48,10 +48,26 @@
         "data": {
           "link": "Connection"
         }
+      },
+      "open_port": {
+        "title": "Board on {device}",
+        "description": "The board shares this port's connection with the integrations already using it. The baud rate, parity and stop bits must match theirs.",
+        "data": {
+          "baudrate": "Baud rate",
+          "parity": "Parity",
+          "stopbits": "Stop bits",
+          "unit_id": "Unit ID",
+          "channels": "Relay channels on the board"
+        },
+        "data_description": {
+          "baudrate": "The same as the other devices on this port; the board's factory default is 9600.",
+          "unit_id": "Modbus address of the board. Factory default is 255.",
+          "channels": "1, 2, 4 or 8 depending on the variant. The same count of inputs is exposed."
+        }
       }
     },
     "error": {
-      "cannot_connect": "The board did not answer. Check the gateway address, the unit ID and the wiring.",
+      "cannot_connect": "The board did not answer. Check the unit ID, the link settings and the wiring.",
       "link_conflict": "This gateway or port is already in use by another integration with different link settings."
     },
     "abort": {

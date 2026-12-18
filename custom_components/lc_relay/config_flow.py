@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 import logging
+import os
 from typing import Any
 
 from modbus_connection import ModbusError
@@ -102,22 +103,29 @@ STEP_TCP_SCHEMA = vol.Schema(
     }
 )
 
+SERIAL_LINE_FIELDS = {
+    # Only the rates the board can be set to.
+    vol.Required(CONF_BAUDRATE, default=str(DEFAULT_BAUDRATE)): vol.All(
+        _choice([str(rate) for rate in BAUD_RATES.values()]), vol.Coerce(int)
+    ),
+    vol.Required(CONF_PARITY, default=DEFAULT_PARITY): _choice(
+        list(PARITIES), CONF_PARITY
+    ),
+    vol.Required(CONF_STOPBITS, default=str(DEFAULT_STOPBITS)): vol.All(
+        _choice(["1", "2"]), vol.Coerce(int)
+    ),
+}
+
 STEP_SERIAL_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_DEVICE): SerialPortSelector(),
-        # Only the rates the board can be set to.
-        vol.Required(CONF_BAUDRATE, default=str(DEFAULT_BAUDRATE)): vol.All(
-            _choice([str(rate) for rate in BAUD_RATES.values()]), vol.Coerce(int)
-        ),
-        vol.Required(CONF_PARITY, default=DEFAULT_PARITY): _choice(
-            list(PARITIES), CONF_PARITY
-        ),
-        vol.Required(CONF_STOPBITS, default=str(DEFAULT_STOPBITS)): vol.All(
-            _choice(["1", "2"]), vol.Coerce(int)
-        ),
+        **SERIAL_LINE_FIELDS,
         **BOARD_FIELDS,
     }
 )
+
+STEP_OPEN_PORT_SCHEMA = vol.Schema({**SERIAL_LINE_FIELDS, **BOARD_FIELDS})
+"""A port picked from the open links: its path is fixed, not asked again."""
 
 
 async def async_probe(hass: HomeAssistant, data: Mapping[str, Any]) -> str | None:
@@ -139,6 +147,7 @@ async def async_probe(hass: HomeAssistant, data: Mapping[str, Any]) -> str | Non
 
 CONF_LINK = "link"
 STEP_EXISTING = "existing"
+STEP_OPEN_PORT = "open_port"
 
 
 def _open_links(hass: HomeAssistant) -> dict[str, dict[str, Any]]:
@@ -176,6 +185,29 @@ def _link_label(hass: HomeAssistant, key: str) -> str:
     return f"{key} ({', '.join(users)})" if users else key
 
 
+def _as_form_values(values: Mapping[str, Any]) -> dict[str, Any]:
+    """Values to refill the form with; dropdowns take their options as text."""
+    return {
+        key: str(value) if key in (CONF_BAUDRATE, CONF_STOPBITS) else value
+        for key, value in values.items()
+    }
+
+
+def _open_port_path(open_ports: list[str], device: str) -> str:
+    """The path an already open link uses for the same port, else ``device``.
+
+    The broker tells ports apart by their path verbatim, so a
+    ``/dev/serial/by-id`` link and ``/dev/ttyUSB0`` would open the one
+    adapter twice and collide on the bus. Runs in the executor: it
+    resolves symlinks on disk.
+    """
+    target = os.path.realpath(device)
+    for path in open_ports:
+        if os.path.realpath(path) == target:
+            return path
+    return device
+
+
 def default_title(data: Mapping[str, Any]) -> str:
     """The title an entry gets unless the user renames it."""
     return f"LC Relay {data[CONF_UNIT_ID]}"
@@ -207,7 +239,7 @@ class LcRelayConfigFlow(ConfigFlow, domain=DOMAIN):
         if user_input is not None and (link := links.get(user_input[CONF_LINK])):
             self._prefill = {k: v for k, v in link.items() if k != CONF_TYPE}
             if link[CONF_TYPE] == TYPE_SERIAL:
-                return await self.async_step_serial()
+                return await self.async_step_open_port()
             return await self.async_step_tcp()
         return self.async_show_form(
             step_id=STEP_EXISTING,
@@ -240,27 +272,60 @@ class LcRelayConfigFlow(ConfigFlow, domain=DOMAIN):
         """A board on an RS-485 serial port."""
         return await self._async_step_link(TYPE_SERIAL, STEP_SERIAL_SCHEMA, user_input)
 
+    async def async_step_open_port(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """A board on a serial port another integration already opened.
+
+        The path is the open link's own, so the broker shares that one
+        connection; only the line settings and the board are asked.
+        """
+        device = self._prefill[CONF_DEVICE]
+        return await self._async_step_link(
+            TYPE_SERIAL,
+            STEP_OPEN_PORT_SCHEMA,
+            user_input,
+            step_id=STEP_OPEN_PORT,
+            fixed={CONF_DEVICE: device},
+            placeholders={"device": device},
+        )
+
     async def _async_step_link(
         self,
         link_type: str,
         schema: vol.Schema,
         user_input: dict[str, Any] | None,
+        *,
+        step_id: str | None = None,
+        fixed: dict[str, Any] | None = None,
+        placeholders: dict[str, str] | None = None,
     ) -> ConfigFlowResult:
         """Ask for the link and the board, then probe it."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            data = {CONF_TYPE: link_type, **user_input}
+            data = {CONF_TYPE: link_type, **user_input, **(fixed or {})}
+            if link_type == TYPE_SERIAL and not fixed:
+                open_ports = [
+                    link[CONF_DEVICE]
+                    for link in _open_links(self.hass).values()
+                    if link[CONF_TYPE] == TYPE_SERIAL
+                ]
+                data[CONF_DEVICE] = await self.hass.async_add_executor_job(
+                    _open_port_path, open_ports, data[CONF_DEVICE]
+                )
             await self.async_set_unique_id(board_unique_id(data))
             self._abort_if_unique_id_configured()
             if (error := await async_probe(self.hass, data)) is None:
                 return self.async_create_entry(title=default_title(data), data=data)
             errors["base"] = error
+        suggested = user_input or ({} if fixed else self._prefill)
         return self.async_show_form(
-            step_id=link_type,
+            step_id=step_id or link_type,
             data_schema=self.add_suggested_values_to_schema(
-                schema, user_input or self._prefill
+                schema, _as_form_values(suggested)
             ),
             errors=errors,
+            description_placeholders=placeholders,
         )
 
     @staticmethod
